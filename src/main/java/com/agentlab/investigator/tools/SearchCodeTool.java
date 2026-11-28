@@ -2,6 +2,7 @@ package com.agentlab.investigator.tools;
 
 import com.agentlab.investigator.workspace.WorkspaceService;
 import com.agentlab.investigator.workspace.models.CodeSearchResponse;
+import com.agentlab.investigator.workspace.models.CodeSnippetResponse;
 import com.agentlab.investigator.workspace.models.MatchMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +55,9 @@ public class SearchCodeTool {
 
         Each result also carries an indent value (leading whitespace,
         tab counts as 4) which hints at nesting depth.
+
+        To see the code around a hit, call readCode with the hit's
+        filePath and lineNumber.
 
         Important:
         Do not conclude that code does not exist merely because
@@ -150,5 +154,64 @@ public class SearchCodeTool {
                             + ". Use literal, whole_word or regex."
             );
         }
+    }
+
+    @Tool(
+            name = "readCode",
+            description = """
+        Read a range of lines from one file in the workspace.
+        Lines keep their original indentation and carry 1-based line numbers.
+
+        Use it after searchCode: take the filePath and lineNumber of a hit
+        (preferably a DECLARATION line), set startLine a few lines before
+        that line, and read the surrounding code to understand the logic.
+
+        The response contains:
+        - startLine / endLine: the range actually returned
+        - totalLines: number of lines in the file
+        - hasMoreBefore / hasMoreAfter: whether more lines exist
+          before startLine or after endLine, so you can keep paging
+
+        lineCount defaults to 50 and is capped at 200.
+        If startLine is beyond the end of the file, lines is empty
+        and totalLines tells you how long the file is.
+        """
+    )
+    public CodeSnippetResponse readCode(
+            @ToolParam(
+                    description = "Workspace-relative file path, exactly as returned by searchCode"
+            )
+            String relativePath,
+
+            @ToolParam(
+                    description = "First line to read, 1-based. Default is 1.",
+                    required = false
+            )
+            Integer startLine,
+
+            @ToolParam(
+                    description = "Number of lines to read. Default is 50, maximum is 200.",
+                    required = false
+            )
+            Integer lineCount
+    ) {
+        log.info(
+                "Tool called: readCode, relativePath={}, startLine={}, lineCount={}",
+                relativePath, startLine, lineCount
+        );
+
+        CodeSnippetResponse response = workspaceService.readCodeLines(
+                relativePath, startLine, lineCount
+        );
+
+        log.info(
+                "Tool completed: readCode, startLine={}, endLine={}, totalLines={}, returned={}",
+                response.startLine(),
+                response.endLine(),
+                response.totalLines(),
+                response.lines().size()
+        );
+
+        return response;
     }
 }

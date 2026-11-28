@@ -3,6 +3,7 @@ package com.agentlab.investigator.workspace;
 
 import com.agentlab.investigator.workspace.models.CodeSearchResult;
 import com.agentlab.investigator.workspace.models.CodeSearchResponse;
+import com.agentlab.investigator.workspace.models.CodeSnippetResponse;
 import com.agentlab.investigator.workspace.models.MatchMode;
 import com.agentlab.investigator.workspace.models.MatchType;
 import com.agentlab.investigator.workspace.models.SearchCompleteness;
@@ -460,5 +461,100 @@ Path tempDir;
         assertEquals(12, response.results().get(0).indent());
         assertEquals("customer();", response.results().get(0).lineContent());
         assertEquals(SearchCompleteness.COMPLETE, response.completeness());
+    }
+
+    @Test
+    void readCodeLines_shouldReturnRangeWithLineNumbersAndIndentation() throws IOException {
+        Files.writeString(tempDir.resolve("Svc.java"), """
+                line1
+                    line2 indented
+                line3
+                line4
+                line5
+                line6
+                line7
+                """);
+        WorkspaceService service = newService(tempDir, 20);
+
+        CodeSnippetResponse snippet = service.readCodeLines("Svc.java", 2, 3);
+
+        assertEquals("Svc.java", snippet.filePath());
+        assertEquals(2, snippet.startLine());
+        assertEquals(4, snippet.endLine());
+        assertEquals(7, snippet.totalLines());
+        assertEquals(3, snippet.lines().size());
+        assertEquals(2, snippet.lines().get(0).lineNumber());
+        assertEquals("    line2 indented", snippet.lines().get(0).content());
+        assertTrue(snippet.hasMoreBefore());
+        assertTrue(snippet.hasMoreAfter());
+
+        // searchCode 的行号必须能直接用于 readCode
+        CodeSearchResult hit = service
+                .searchCode("line3", ".", 1, 10, MatchMode.LITERAL)
+                .results().get(0);
+        assertEquals(3, hit.lineNumber());
+        assertEquals(hit.lineContent(),
+                service.readCodeLines("Svc.java", hit.lineNumber(), 1)
+                        .lines().get(0).content().trim());
+    }
+
+    @Test
+    void readCodeLines_shouldClampCountAndRangeToFile() throws IOException {
+        Files.writeString(tempDir.resolve("Big.java"),
+                IntStream.rangeClosed(1, 250).mapToObj(String::valueOf)
+                        .collect(Collectors.joining("\n")));
+        WorkspaceService service = newService(tempDir, 20);
+
+        // lineCount 超过上限 200 时被截断
+        CodeSnippetResponse head = service.readCodeLines("Big.java", 1, 1000);
+        assertEquals(200, head.lines().size());
+        assertEquals(1, head.lines().get(0).lineNumber());
+        assertEquals("1", head.lines().get(0).content());
+        assertFalse(head.hasMoreBefore());
+        assertTrue(head.hasMoreAfter());
+
+        // 范围超出文件末尾时截到最后一行
+        CodeSnippetResponse tail = service.readCodeLines("Big.java", 245, 50);
+        assertEquals(245, tail.startLine());
+        assertEquals(250, tail.endLine());
+        assertEquals(6, tail.lines().size());
+        assertEquals("250", tail.lines().get(5).content());
+        assertFalse(tail.hasMoreAfter());
+
+        // startLine 超出文件长度：返回空，但告知总行数
+        CodeSnippetResponse beyond = service.readCodeLines("Big.java", 300, 10);
+        assertTrue(beyond.lines().isEmpty());
+        assertEquals(250, beyond.totalLines());
+
+        // startLine / lineCount 为空时默认 1 起、50 行
+        CodeSnippetResponse defaults = service.readCodeLines("Big.java", null, null);
+        assertEquals(1, defaults.startLine());
+        assertEquals(50, defaults.endLine());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.readCodeLines("Big.java", 0, 10));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.readCodeLines("Big.java", 1, 0));
+    }
+
+    @Test
+    void readCodeLines_shouldReuseReadFileSecurityChecks() throws IOException {
+        Files.createDirectories(tempDir.resolve("secrets"));
+        Files.writeString(tempDir.resolve("secrets/config.java"), "x");
+        Files.writeString(tempDir.resolve("notes.txt"), "x");
+
+        WorkspaceProperties properties = new WorkspaceProperties();
+        properties.setRootPath(tempDir.toString());
+        properties.setAllowedExtensions(Set.of(".java"));
+        properties.setSensitiveFiles(Set.of());
+        properties.setSensitiveDirs(Set.of("secrets"));
+        WorkspaceService service = new WorkspaceService(properties);
+
+        assertThrows(SecurityException.class,
+                () -> service.readCodeLines("secrets/config.java", 1, 10));
+        assertThrows(SecurityException.class,
+                () -> service.readCodeLines("../outside.java", 1, 10));
+        assertThrows(SecurityException.class,
+                () -> service.readCodeLines("notes.txt", 1, 10));
     }
 }

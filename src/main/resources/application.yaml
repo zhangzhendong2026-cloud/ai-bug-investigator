@@ -20,6 +20,7 @@ spring:
         on-limit-exceeded: return_error_response   # 默认 throw；改成把错误作为工具结果回给模型
         max-calls-per-tool:
           searchCode: -1
+          readCode: 30
 
 agent:
   workspace:

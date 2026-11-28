@@ -1,7 +1,9 @@
 package com.agentlab.investigator.workspace;
 
+import com.agentlab.investigator.workspace.models.CodeLine;
 import com.agentlab.investigator.workspace.models.CodeSearchResponse;
 import com.agentlab.investigator.workspace.models.CodeSearchResult;
+import com.agentlab.investigator.workspace.models.CodeSnippetResponse;
 import com.agentlab.investigator.workspace.models.FileHitCount;
 import com.agentlab.investigator.workspace.models.MatchMode;
 import com.agentlab.investigator.workspace.models.MatchType;
@@ -33,6 +35,8 @@ public class WorkspaceService {
     private static final int MAX_KEYWORD_LENGTH = 200;
     private static final long MAX_FILE_SIZE = 1024 * 1024;
     private static final int MAX_PAGE_SIZE = 100;
+    private static final int DEFAULT_SNIPPET_LINES = 50;
+    private static final int MAX_SNIPPET_LINES = 200;
 
     private static final int SEARCH_FLAGS =
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
@@ -544,6 +548,55 @@ public class WorkspaceService {
         }
         return width;
     }
+    public CodeSnippetResponse readCodeLines(
+            String relativePath,
+            Integer startLine,
+            Integer lineCount
+    ) {
+        int start = startLine == null ? 1 : startLine;
+        int count = lineCount == null ? DEFAULT_SNIPPET_LINES : lineCount;
+
+        if (start < 1) {
+            throw new IllegalArgumentException(
+                    "Start line must be greater than 0"
+            );
+        }
+        if (count < 1) {
+            throw new IllegalArgumentException(
+                    "Line count must be greater than 0"
+            );
+        }
+        count = Math.min(count, MAX_SNIPPET_LINES);
+
+        // 与 searchCode 共用同一套安全校验和同一套换行切分，保证行号一致
+        String content = readFile(relativePath);
+        String[] lines = content.split("\\R", -1);
+
+        int totalLines = lines.length;
+        // 文件末尾的换行会产生一个空元素，不算作真实的一行
+        if (totalLines > 1 && lines[totalLines - 1].isEmpty()) {
+            totalLines--;
+        }
+
+        int fromIndex = start > totalLines ? totalLines : start - 1;
+        int toIndex = Math.min(fromIndex + count, totalLines);
+
+        List<CodeLine> snippet = new ArrayList<>(toIndex - fromIndex);
+        for (int i = fromIndex; i < toIndex; i++) {
+            snippet.add(new CodeLine(i + 1, lines[i]));
+        }
+
+        return new CodeSnippetResponse(
+                relativePath.replace('\\', '/'),
+                fromIndex + 1,
+                toIndex,
+                totalLines,
+                snippet,
+                fromIndex > 0,
+                toIndex < totalLines
+        );
+    }
+
     public WorkspaceFileScanResult scanProjectFiles(String relativePath) {
 
         Path root = Path.of(workspaceProperties.getRootPath())
