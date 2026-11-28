@@ -1,0 +1,73 @@
+server:
+  port: 8090
+
+spring:
+  application:
+    name: ai-bug-investigator
+
+  ai:
+    openai:
+      base-url: ${OPENAI_BASE_URL}
+      api-key: ${GLM_API_KEY}
+
+      chat:
+        model: glm-5.3-flash
+        temperature: 0.3
+    tools:
+      limits:
+        max-calls-per-tool-default: 10        # 默认 40，收紧到 10
+        max-total-tool-calls: 60
+        on-limit-exceeded: return_error_response   # 默认 throw；改成把错误作为工具结果回给模型
+        max-calls-per-tool:
+          searchCode: -1
+
+agent:
+  workspace:
+    id: default
+    name: finance
+    root-path: ${WORKSPACE_ROOT_PATH}
+    read-only: true
+
+    # 单次列出文件的最大条数
+    max-files: 200
+
+    # 单个文件最多返回的命中行数，防止一个文件刷满整页
+    max-hits-per-file: 20
+
+    # 遍历时直接跳过、不进入的目录名
+    excluded-dirs:
+      - .git
+      - .idea
+      - target
+      - node_modules
+      - .qoder
+      - document
+      - codePlan
+      - datalog
+
+    # 允许读取的文件扩展名，含前导点
+    allowed-extensions:
+      - .java
+      - .xml
+      - .sql
+      - .yml
+      - .yaml
+      - .properties
+      - .json
+      - .js
+      - .ts
+      - .vue
+      - .html
+      - .css
+      - .md
+
+    # 敏感文件名，命中后禁止读取
+    sensitive-files:
+      - .env
+      - id_rsa
+      - id_ed25519
+      - credentials.json
+
+    # 敏感目录名，命中后其下文件禁止读取
+    sensitive-dirs:
+      - secrets
