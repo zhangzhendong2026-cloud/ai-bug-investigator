@@ -299,9 +299,13 @@ Path tempDir;
     }
 
     private static WorkspaceService newService(Path root, int maxHitsPerFile) {
+        return newService(root, maxHitsPerFile, 200);
+    }
+
+    private static WorkspaceService newService(Path root, int maxHitsPerFile, int maxFiles) {
         WorkspaceProperties properties = new WorkspaceProperties();
         properties.setRootPath(root.toString());
-        properties.setMaxFiles(200);
+        properties.setMaxFiles(maxFiles);
         properties.setMaxHitsPerFile(maxHitsPerFile);
         properties.setAllowedExtensions(Set.of(".java", ".xml", ".yml", ".sql"));
         properties.setExcludedDirs(Set.of());
@@ -556,5 +560,94 @@ Path tempDir;
                 () -> service.readCodeLines("../outside.java", 1, 10));
         assertThrows(SecurityException.class,
                 () -> service.readCodeLines("notes.txt", 1, 10));
+    }
+
+    @Test
+    void searchCode_shouldKeepDeclarationWhenEarlierUsagesExceedCap() throws IOException {
+        StringBuilder source = new StringBuilder();
+        for (int i = 1; i <= 25; i++) {
+            source.append("customer use ").append(i).append('\n');
+        }
+        source.append("public void customer() {}\n");
+        Files.writeString(tempDir.resolve("Big.java"), source.toString());
+
+        CodeSearchResponse response = newService(tempDir, 1)
+                .searchCode("customer", ".", 1, 50, MatchMode.LITERAL);
+
+        assertEquals(1, response.results().size());
+        assertEquals(26, response.results().get(0).lineNumber());
+        assertEquals(MatchType.DECLARATION, response.results().get(0).matchType());
+        assertEquals(26, response.fileHits().get(0).totalHits());
+        assertEquals(1, response.fileHits().get(0).returnedHits());
+        assertEquals(SearchCompleteness.PARTIAL, response.completeness());
+    }
+
+    @Test
+    void searchCode_shouldReturnChildDirectoriesWhenTreeExceedsLimit() throws IOException {
+        Files.writeString(tempDir.resolve("Root.java"), "customer root");
+        Files.createDirectories(tempDir.resolve("orders"));
+        Files.createDirectories(tempDir.resolve("payments"));
+        Files.writeString(tempDir.resolve("orders/Order.java"), "customer order");
+        Files.writeString(tempDir.resolve("payments/Pay.java"), "customer pay");
+
+        WorkspaceService service = newService(tempDir, 20, 2);
+        CodeSearchResponse wide = service.searchCode("customer", ".", 1, 50, MatchMode.LITERAL);
+
+        assertEquals(SearchCompleteness.TRUNCATED, wide.completeness());
+        assertTrue(wide.scanTruncated());
+        assertEquals(1, wide.totalMatches());
+        assertEquals("Root.java", wide.results().get(0).filePath());
+        assertEquals(3, wide.discoveredFiles());
+        assertEquals(1, wide.scannedFiles());
+        assertEquals(List.of("orders", "payments"), wide.directories().stream()
+                .map(dir -> dir.path()).toList());
+        assertEquals(List.of(1, 1), wide.directories().stream()
+                .map(dir -> dir.fileCount()).toList());
+
+        CodeSearchResponse orders = service.searchCode("customer", "orders", 1, 50, MatchMode.LITERAL);
+        assertEquals(SearchCompleteness.COMPLETE, orders.completeness());
+        assertEquals(1, orders.totalMatches());
+        assertEquals("orders/Order.java", orders.results().get(0).filePath());
+        assertTrue(orders.directories().isEmpty());
+    }
+
+    @Test
+    void searchCode_shouldSearchFlatDirectoryEvenWhenFileCountExceedsLimit() throws IOException {
+        Files.writeString(tempDir.resolve("A.java"), "customer a");
+        Files.writeString(tempDir.resolve("B.java"), "customer b");
+        Files.writeString(tempDir.resolve("C.java"), "customer c");
+
+        CodeSearchResponse response = newService(tempDir, 20, 2)
+                .searchCode("customer", ".", 1, 50, MatchMode.LITERAL);
+
+        assertEquals(SearchCompleteness.COMPLETE, response.completeness());
+        assertFalse(response.scanTruncated());
+        assertEquals(3, response.totalMatches());
+        assertEquals(3, response.scannedFiles());
+        assertTrue(response.directories().isEmpty());
+    }
+
+    @Test
+    void searchAndRead_shouldReachLinesBeyondOneMegabyte() throws IOException {
+        StringBuilder source = new StringBuilder("public class Huge {\n");
+        while (source.length() <= 1024 * 1024) {
+            source.append("// pad\n");
+        }
+        source.append("customer marker\n");
+        Files.writeString(tempDir.resolve("Huge.java"), source.toString());
+
+        WorkspaceService service = newService(tempDir, 20);
+        assertThrows(SecurityException.class, () -> service.readFile("Huge.java"));
+
+        CodeSearchResponse response =
+                service.searchCode("customer", ".", 1, 20, MatchMode.LITERAL);
+        assertEquals(1, response.totalMatches());
+        int lineNumber = response.results().get(0).lineNumber();
+        assertTrue(lineNumber > 2);
+
+        CodeSnippetResponse snippet = service.readCodeLines("Huge.java", lineNumber, 1);
+        assertEquals("customer marker", snippet.lines().get(0).content());
+        assertEquals(lineNumber, snippet.totalLines());
+        assertFalse(snippet.hasMoreAfter());
     }
 }

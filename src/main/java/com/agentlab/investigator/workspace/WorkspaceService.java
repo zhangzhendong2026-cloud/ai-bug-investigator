@@ -4,6 +4,7 @@ import com.agentlab.investigator.workspace.models.CodeLine;
 import com.agentlab.investigator.workspace.models.CodeSearchResponse;
 import com.agentlab.investigator.workspace.models.CodeSearchResult;
 import com.agentlab.investigator.workspace.models.CodeSnippetResponse;
+import com.agentlab.investigator.workspace.models.DirectoryFileCount;
 import com.agentlab.investigator.workspace.models.FileHitCount;
 import com.agentlab.investigator.workspace.models.MatchMode;
 import com.agentlab.investigator.workspace.models.MatchType;
@@ -12,6 +13,7 @@ import com.agentlab.investigator.workspace.models.WorkspaceFileScanResult;
 import io.micrometer.common.util.StringUtils;
 import org.springframework.stereotype.Service;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +39,11 @@ public class WorkspaceService {
     private static final int MAX_PAGE_SIZE = 100;
     private static final int DEFAULT_SNIPPET_LINES = 50;
     private static final int MAX_SNIPPET_LINES = 200;
+    private static final long SEARCH_CACHE_TTL_MILLIS = 120_000;
+    private static final int SEARCH_CACHE_SIZE = 8;
+
+    /** 同一次搜索的全量命中。翻页只切这份结果，不再读文件。 */
+    private final Map<String, SearchSnapshot> searchCache = new LinkedHashMap<>();
 
     private static final int SEARCH_FLAGS =
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
@@ -167,29 +174,22 @@ public class WorkspaceService {
                     "Failed to list workspace files", e);
         }
     }
-    public String readFile(String relativePath){
+    /**
+     * 解析路径并做安全检查，通过后返回真实文件。
+     * 搜索和按行读取都从这里进，避免大文件在读内容之前就被整文件拒绝。
+     */
+    private Path openWorkspaceFile(String relativePath) {
         Path filePath = resolvePath(relativePath);
 
-        if (filePath == null) {
-            throw new IllegalArgumentException("Invalid file path");
-        }
-
         try {
-            // 获取 Workspace 的真实路径
             Path rootReal = Path.of(workspaceProperties.getRootPath()).toRealPath();
-
-            // 获取目标文件的真实路径，会解析符号链接
             Path realFile = filePath.toRealPath();
 
-            // 确保真实文件仍然位于 Workspace 内
             if (!realFile.startsWith(rootReal)) {
                 throw new SecurityException("File is outside workspace");
             }
 
-            // 转换成 Workspace 内的相对路径
             Path relativeRealPath = rootReal.relativize(realFile);
-
-            // 检查是否属于敏感文件或敏感目录
             if (isSensitiveFile(relativeRealPath)) {
                 throw new SecurityException("Sensitive file access denied");
             }
@@ -197,29 +197,25 @@ public class WorkspaceService {
             if (!Files.isRegularFile(realFile)) {
                 throw new IllegalArgumentException("Not a regular file");
             }
-            if(!isAllowedFile(realFile)) {
+            if (!isAllowedFile(realFile)) {
                 throw new SecurityException("File extension not allowed");
             }
-//            if (Files.size(realFile) > MAX_FILE_SIZE) {
-//                throw new SecurityException("File size exceeds limit");
-//            }
-//            // 8. 使用 UTF-8 读取文件
-//            return Files.readString(realFile, StandardCharsets.UTF_8);
-            try (InputStream inputStream = Files.newInputStream(realFile)) {
+            return realFile;
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to access file", e);
+        }
+    }
 
-                // 最多读取 1MB + 1 字节
-                byte[] content = inputStream.readNBytes(
-                        (int) MAX_FILE_SIZE + 1
-                );
+    public String readFile(String relativePath) {
+        Path realFile = openWorkspaceFile(relativePath);
 
-                // 如果读取到第 1MB + 1 个字节，说明超限
-                if (content.length > MAX_FILE_SIZE) {
-                    throw new SecurityException("File size exceeds limit");
-                }
-
-                // 将字节转换成 UTF-8 字符串
-                return new String(content, StandardCharsets.UTF_8);
+        try (InputStream inputStream = Files.newInputStream(realFile)) {
+            // 整文件读取仍限制 1MB。搜索和 readCode 不走这里，而是按行读。
+            byte[] content = inputStream.readNBytes((int) MAX_FILE_SIZE + 1);
+            if (content.length > MAX_FILE_SIZE) {
+                throw new SecurityException("File size exceeds limit");
             }
+            return new String(content, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new IllegalStateException("Failed to access file", e);
         }
@@ -344,149 +340,273 @@ public class WorkspaceService {
         pageSize = Math.min(pageSize, MAX_PAGE_SIZE);
         int maxHitsPerFile = Math.max(1, workspaceProperties.getMaxHitsPerFile());
 
-        SearchPatterns patterns = compilePatterns(normalizedKeyword, mode);
-
-        // 关键词在本次请求内只编译一次，所有文件的所有行复用同一个 Matcher
-        Matcher matcher = patterns.line().matcher("");
-
         String searchPath = StringUtils.isBlank(relativePath)
                 ? "."
-                : relativePath;
+                : relativePath.replace('\\', '/');
 
-//        List<String> files = listProjectFiles(searchPath);
-        WorkspaceFileScanResult scanResult =
-                scanProjectFiles(searchPath);
+        // 相同关键字、目录、匹配方式两分钟内复用全量结果，翻页不再把文件读一遍
+        String cacheKey = workspaceProperties.getRootPath()
+                + "\n" + normalizeSearchPath(searchPath)
+                + "\n" + normalizedKeyword
+                + "\n" + mode
+                + "\n" + maxHitsPerFile
+                + "\n" + workspaceProperties.getMaxFiles();
 
-        List<String> files = new ArrayList<>(scanResult.files());
-        // 文件路径排序，确保扫描顺序稳定
-        files.sort(String::compareTo);
+        SearchSnapshot snapshot = findCachedSearch(cacheKey);
+        if (snapshot == null) {
+            snapshot = searchInWorkspace(
+                    normalizedKeyword, searchPath, mode, maxHitsPerFile
+            );
+            rememberSearch(cacheKey, snapshot);
+        }
+
+        int totalMatches = snapshot.results.size();
+        int totalPages = (int) Math.ceil((double) totalMatches / pageSize);
+        long offset = (long) (page - 1) * pageSize;
+        int fromIndex = offset >= totalMatches ? totalMatches : (int) offset;
+        int toIndex = Math.min(fromIndex + pageSize, totalMatches);
+
+        return new CodeSearchResponse(
+                snapshot.results.subList(fromIndex, toIndex),
+                page,
+                pageSize,
+                totalMatches,
+                totalPages,
+                page < totalPages,
+                snapshot.scannedFiles,
+                snapshot.skippedFiles,
+                snapshot.failedFiles,
+                snapshot.scanTruncated,
+                snapshot.discoveredFiles,
+                snapshot.completeness,
+                snapshot.fileHits.size(),
+                snapshot.fileHits,
+                snapshot.directories
+        );
+    }
+
+    /**
+     * 一次搜索的全过程：
+     * 1. 列出目录下全部可搜索文件，不在这里按 200 截断。
+     * 2. 文件数没超上限，或者全挤在同一个目录、没法再缩小：把这些文件的内容读完。
+     * 3. 文件数超了，并且下面还有子目录：不读子目录内容，只返回每个子目录有多少文件。
+     *    当前目录自己的文件如果不多，仍然读掉，因为它们没有更小的路径。
+     * 4. 每个读到的文件先把命中分好类，再留下优先级最高的若干条。
+     */
+    private SearchSnapshot searchInWorkspace(
+            String keyword,
+            String searchPath,
+            MatchMode mode,
+            int maxHitsPerFile
+    ) {
+        SearchPatterns patterns = compilePatterns(keyword, mode);
+        Matcher matcher = patterns.line().matcher("");
+        int maxFiles = Math.max(1, workspaceProperties.getMaxFiles());
+        String normalizedSearchPath = normalizeSearchPath(searchPath);
+
+        List<String> searchable = new ArrayList<>();
+        for (String file : scanProjectFiles(searchPath).files()) {
+            if (isSearchableFile(file)) {
+                searchable.add(file);
+            }
+        }
+        searchable.sort(String::compareTo);
+
+        // 按「搜索目录下的第一级」分组。customer/A.java 在搜索根目录时归到 customer。
+        Map<String, List<String>> filesByDirectory = new TreeMap<>();
+        for (String file : searchable) {
+            String directory = directChildDirectory(normalizedSearchPath, file);
+            filesByDirectory.computeIfAbsent(directory, key -> new ArrayList<>()).add(file);
+        }
+
+        boolean hasChildDirectory = false;
+        for (String directory : filesByDirectory.keySet()) {
+            if (!directory.equals(normalizedSearchPath)) {
+                hasChildDirectory = true;
+                break;
+            }
+        }
+
+        List<String> filesToRead = new ArrayList<>();
+        List<DirectoryFileCount> directories = new ArrayList<>();
+        boolean scanTruncated = false;
+
+        if (searchable.size() <= maxFiles || !hasChildDirectory) {
+            filesToRead.addAll(searchable);
+        } else {
+            scanTruncated = true;
+            List<String> filesHere = filesByDirectory.getOrDefault(
+                    normalizedSearchPath, List.of()
+            );
+            if (filesHere.size() <= maxFiles) {
+                filesToRead.addAll(filesHere);
+            } else {
+                directories.add(new DirectoryFileCount(
+                        normalizedSearchPath, filesHere.size()
+                ));
+            }
+            for (Map.Entry<String, List<String>> entry : filesByDirectory.entrySet()) {
+                if (entry.getKey().equals(normalizedSearchPath)) {
+                    continue;
+                }
+                directories.add(new DirectoryFileCount(
+                        entry.getKey(), entry.getValue().size()
+                ));
+            }
+        }
 
         List<CodeSearchResult> allResults = new ArrayList<>();
         List<FileHitCount> fileHits = new ArrayList<>();
         List<String> failedFiles = new ArrayList<>();
-
         boolean fileTruncated = false;
         int scannedFiles = 0;
         int skippedFiles = 0;
 
-        for (String file : files) {
-            // 白名单外的文件不参与搜索，也不计入 skippedFiles
-            if (!isSearchableFile(file)) {
+        for (String file : filesToRead) {
+            Path realFile;
+            try {
+                realFile = openWorkspaceFile(file);
+            } catch (SecurityException e) {
+                skippedFiles++;
+                continue;
+            } catch (IllegalStateException | IllegalArgumentException e) {
+                failedFiles.add(file);
                 continue;
             }
 
-            try {
-                String content = readFile(file);
-                scannedFiles++;
-
-                // 预筛：整个文件都不含关键字时，跳过切行和逐行匹配
-                if (patterns.prefilter() != null
-                        && !content.toLowerCase(Locale.ROOT)
-                                .contains(patterns.prefilter())) {
-                    continue;
-                }
-
-                String[] lines = content.split("\\R", -1);
-                int hitsInFile = 0;
-                int returnedInFile = 0;
-
-                for (int i = 0; i < lines.length; i++) {
-                    String line = lines[i];
+            List<CodeSearchResult> hits = new ArrayList<>();
+            try (BufferedReader reader = Files.newBufferedReader(
+                    realFile, StandardCharsets.UTF_8)) {
+                String line;
+                int lineNumber = 0;
+                while ((line = reader.readLine()) != null) {
+                    lineNumber++;
+                    if (patterns.prefilter() != null
+                            && !line.toLowerCase(Locale.ROOT).contains(patterns.prefilter())) {
+                        continue;
+                    }
                     if (!matcher.reset(line).find()) {
                         continue;
                     }
-
-                    hitsInFile++;
-                    if (returnedInFile >= maxHitsPerFile) {
-                        continue;
-                    }
-                    returnedInFile++;
-
                     String trimmed = line.trim();
-                    allResults.add(new CodeSearchResult(
+                    hits.add(new CodeSearchResult(
                             file,
-                            i + 1,
+                            lineNumber,
                             trimmed,
                             leadingWhitespace(line),
                             classifyLine(trimmed, patterns)
                     ));
                 }
-
-                if (hitsInFile > 0) {
-                    fileHits.add(new FileHitCount(
-                            file, hitsInFile, returnedInFile
-                    ));
-                    fileTruncated |= returnedInFile < hitsInFile;
-                }
-
-            } catch (SecurityException e) {
-                skippedFiles++;
-            } catch (IllegalStateException e) {
+            } catch (IOException e) {
                 failedFiles.add(file);
+                continue;
+            }
+            scannedFiles++;
+
+            if (hits.isEmpty()) {
+                continue;
+            }
+
+            // 先按声明、调用、import、注释排，再截断。避免文件前面的调用把后面的声明挤掉。
+            hits.sort(Comparator
+                    .comparingInt((CodeSearchResult hit) -> hit.matchType().getOrder())
+                    .thenComparingInt(CodeSearchResult::lineNumber));
+
+            int returned = Math.min(hits.size(), maxHitsPerFile);
+            allResults.addAll(hits.subList(0, returned));
+            fileHits.add(new FileHitCount(file, hits.size(), returned));
+            if (returned < hits.size()) {
+                fileTruncated = true;
             }
         }
 
-        // 先按命中类型（声明 > 调用 > import > 注释），再按文件路径、行号稳定排序
-        allResults.sort(
-                Comparator.comparingInt(
-                                (CodeSearchResult r) -> r.matchType().getOrder())
-                        .thenComparing(CodeSearchResult::filePath)
-                        .thenComparingInt(CodeSearchResult::lineNumber)
-        );
-        // 命中最多的文件排前面，让 agent 一眼看出关键字的分布
-        fileHits.sort(
-                Comparator.comparingInt(FileHitCount::totalHits).reversed()
-                        .thenComparing(FileHitCount::filePath)
-        );
+        allResults.sort(Comparator
+                .comparingInt((CodeSearchResult hit) -> hit.matchType().getOrder())
+                .thenComparing(CodeSearchResult::filePath)
+                .thenComparingInt(CodeSearchResult::lineNumber));
+        fileHits.sort(Comparator
+                .comparingInt(FileHitCount::totalHits).reversed()
+                .thenComparing(FileHitCount::filePath));
 
-        // 计算分页信息
-        int totalMatches = allResults.size();
-
-        int totalPages = (int) Math.ceil(
-                (double) totalMatches / pageSize
-        );
-
-        // 使用 long 防止页码乘法溢出
-        long offset = (long) (page - 1) * pageSize;
-
-        int fromIndex = offset >= totalMatches
-                ? totalMatches
-                : (int) offset;
-
-        int toIndex = Math.min(
-                fromIndex + pageSize,
-                totalMatches
-        );
-
-        List<CodeSearchResult> pageResults =
-                allResults.subList(fromIndex, toIndex);
-
-        boolean hasNext = page < totalPages;
         SearchCompleteness completeness;
-
-        if (scanResult.truncated()) {
+        if (scanTruncated) {
             completeness = SearchCompleteness.TRUNCATED;
         } else if (skippedFiles > 0 || !failedFiles.isEmpty() || fileTruncated) {
             completeness = SearchCompleteness.PARTIAL;
         } else {
             completeness = SearchCompleteness.COMPLETE;
         }
-        return new CodeSearchResponse(
-                pageResults,
-                page,
-                pageSize,
-                totalMatches,
-                totalPages,
-                hasNext,
+
+        return new SearchSnapshot(
+                System.currentTimeMillis(),
+                allResults,
+                fileHits,
                 scannedFiles,
                 skippedFiles,
                 failedFiles,
-                scanResult.truncated(),
-                files.size(),
+                scanTruncated,
+                searchable.size(),
                 completeness,
-                fileHits.size(),
-                fileHits
+                directories
         );
+    }
+
+    private SearchSnapshot findCachedSearch(String cacheKey) {
+        synchronized (searchCache) {
+            SearchSnapshot cached = searchCache.get(cacheKey);
+            if (cached == null) {
+                return null;
+            }
+            if (System.currentTimeMillis() - cached.createdAtMillis > SEARCH_CACHE_TTL_MILLIS) {
+                searchCache.remove(cacheKey);
+                return null;
+            }
+            return cached;
+        }
+    }
+
+    private void rememberSearch(String cacheKey, SearchSnapshot snapshot) {
+        synchronized (searchCache) {
+            searchCache.remove(cacheKey);
+            searchCache.put(cacheKey, snapshot);
+            while (searchCache.size() > SEARCH_CACHE_SIZE) {
+                String oldest = searchCache.keySet().iterator().next();
+                searchCache.remove(oldest);
+            }
+        }
+    }
+
+    /** 把搜索路径规范成相对工作区根目录的形式，根目录用 "."。 */
+    private String normalizeSearchPath(String searchPath) {
+        Path root = Path.of(workspaceProperties.getRootPath())
+                .toAbsolutePath()
+                .normalize();
+        Path target = resolvePath(searchPath);
+        String relative = root.relativize(target).toString().replace('\\', '/');
+        if (relative.isEmpty()) {
+            return ".";
+        }
+        return relative;
+    }
+
+    /**
+     * 文件属于搜索目录下的哪一个直接子目录。
+     * 文件自己就在搜索目录里时，返回搜索目录。
+     */
+    private static String directChildDirectory(String searchPath, String filePath) {
+        String base = ".".equals(searchPath) ? "" : searchPath + "/";
+        String rest = filePath.startsWith(base)
+                ? filePath.substring(base.length())
+                : filePath;
+        int slash = rest.indexOf('/');
+        if (slash < 0) {
+            return searchPath;
+        }
+        String childName = rest.substring(0, slash);
+        if (base.isEmpty()) {
+            return childName;
+        }
+        return base + childName;
     }
 
     private SearchPatterns compilePatterns(String keyword, MatchMode mode) {
@@ -568,23 +688,26 @@ public class WorkspaceService {
         }
         count = Math.min(count, MAX_SNIPPET_LINES);
 
-        // 与 searchCode 共用同一套安全校验和同一套换行切分，保证行号一致
-        String content = readFile(relativePath);
-        String[] lines = content.split("\\R", -1);
-
-        int totalLines = lines.length;
-        // 文件末尾的换行会产生一个空元素，不算作真实的一行
-        if (totalLines > 1 && lines[totalLines - 1].isEmpty()) {
-            totalLines--;
+        // 按行读，不把整个文件载入内存，超过 1MB 的文件也能读到后面的行
+        Path realFile = openWorkspaceFile(relativePath);
+        List<CodeLine> snippet = new ArrayList<>();
+        int lineNumber = 0;
+        try (BufferedReader reader = Files.newBufferedReader(
+                realFile, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                lineNumber++;
+                if (lineNumber >= start && snippet.size() < count) {
+                    snippet.add(new CodeLine(lineNumber, line));
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to access file", e);
         }
 
+        int totalLines = lineNumber;
         int fromIndex = start > totalLines ? totalLines : start - 1;
         int toIndex = Math.min(fromIndex + count, totalLines);
-
-        List<CodeLine> snippet = new ArrayList<>(toIndex - fromIndex);
-        for (int i = fromIndex; i < toIndex; i++) {
-            snippet.add(new CodeLine(i + 1, lines[i]));
-        }
 
         return new CodeSnippetResponse(
                 relativePath.replace('\\', '/'),
@@ -615,11 +738,7 @@ public class WorkspaceService {
 
         List<String> result = new ArrayList<>();
 
-        int maxFiles = workspaceProperties.getMaxFiles();
-
         Set<String> excludedDirs = workspaceProperties.getExcludedDirs();
-
-        boolean[] truncated = {false};
 
         try {
             Files.walkFileTree(target, new SimpleFileVisitor<>() {
@@ -644,14 +763,6 @@ public class WorkspaceService {
                         BasicFileAttributes attrs) {
 
                     if (attrs.isRegularFile() && !attrs.isSymbolicLink()) {
-
-                        // 如果已经收集满 maxFiles，
-                        // 当前这个文件就是第 maxFiles + 1 个文件。
-                        if (result.size() >= maxFiles) {
-                            truncated[0] = true;
-                            return FileVisitResult.TERMINATE;
-                        }
-
                         result.add(root.relativize(file).toString()
                                 .replace("\\", "/"));
                     }
@@ -662,15 +773,30 @@ public class WorkspaceService {
 
             result.sort(String::compareTo);
 
+            // 这里只负责把文件列全。要不要读内容，由 searchInWorkspace 按 maxFiles 决定。
             return new WorkspaceFileScanResult(
                     result,
-                    maxFiles,
-                    truncated[0]
+                    workspaceProperties.getMaxFiles(),
+                    false
             );
 
         } catch (IOException e) {
             throw new IllegalStateException(
                     "Failed to scan workspace files", e);
         }
+    }
+
+    private record SearchSnapshot(
+            long createdAtMillis,
+            List<CodeSearchResult> results,
+            List<FileHitCount> fileHits,
+            int scannedFiles,
+            int skippedFiles,
+            List<String> failedFiles,
+            boolean scanTruncated,
+            int discoveredFiles,
+            SearchCompleteness completeness,
+            List<DirectoryFileCount> directories
+    ) {
     }
 }

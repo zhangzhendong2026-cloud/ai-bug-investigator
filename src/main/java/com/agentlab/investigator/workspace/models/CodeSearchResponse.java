@@ -17,11 +17,13 @@ public record CodeSearchResponse(
         int discoveredFiles,
         SearchCompleteness completeness,
         int matchedFiles,
-        List<FileHitCount> fileHits
+        List<FileHitCount> fileHits,
+        List<DirectoryFileCount> directories
 ) {
     public CodeSearchResponse {
         results = List.copyOf(results);
         failedFiles = List.copyOf(failedFiles);
         fileHits = List.copyOf(fileHits);
+        directories = List.copyOf(directories);
     }
 }

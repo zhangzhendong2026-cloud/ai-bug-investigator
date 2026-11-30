@@ -24,11 +24,14 @@ public class AiChatController {
                You must not treat the search results as complete evidence.
                        \s
             3. TRUNCATED:
-               The file scanning limit was reached.
+               The directory contains more files than the scan limit.
+               Subdirectory contents were not read.
+               Use the directories list and search one of those paths.
                You must not conclude that the searched code does not exist.
                        \s
             4. When search results are incomplete:
-               - Try narrowing the search path.
+               - If hasNext is true, request the next page for the remaining hits.
+               - If completeness is TRUNCATED, search a path from directories.
                - Try a more specific or alternative keyword.
                - Use other available evidence when appropriate.
                - Do not repeatedly execute identical searches without a reason.

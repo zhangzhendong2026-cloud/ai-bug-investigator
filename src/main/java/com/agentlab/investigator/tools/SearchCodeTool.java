@@ -36,12 +36,19 @@ public class SearchCodeTool {
         were successfully checked.
 
         PARTIAL:
-        Some files were skipped or failed to read.
+        Some files were skipped or failed to read,
+        or a file had more hits than returnedHits.
         The search result may be incomplete.
 
         TRUNCATED:
-        The file scanning limit was reached.
-        The search result is incomplete.
+        The directory has more files than the scan limit,
+        and it still has subdirectories.
+        Content in those subdirectories was not read.
+        directories lists each subdirectory path and its file count.
+        Call searchCode again with one of those paths as relativePath.
+        Results in the same response, if any, are only files that sit
+        directly in the requested directory.
+        Do not conclude that code is absent while completeness is TRUNCATED.
 
         Each result has a matchType, and results are sorted by it:
         DECLARATION (class / method / field / annotation / xml tag / sql ddl)
@@ -63,8 +70,11 @@ public class SearchCodeTool {
         Do not conclude that code does not exist merely because
         the search returned zero matches.
 
-        If the result is PARTIAL or TRUNCATED, consider narrowing
-        the search path or changing the search keyword.
+        If hasNext is true, call searchCode again with the next page
+        to see the remaining hits. Page changes do not scan new files.
+
+        If the result is PARTIAL, the hits you have are incomplete.
+        If the result is TRUNCATED, search a narrower path from directories.
         If completeness cannot be achieved, explicitly report
         that the investigation is incomplete.
         """
@@ -173,8 +183,9 @@ public class SearchCodeTool {
           before startLine or after endLine, so you can keep paging
 
         lineCount defaults to 50 and is capped at 200.
-        If startLine is beyond the end of the file, lines is empty
-        and totalLines tells you how long the file is.
+        Large files can still be read: only the requested line window
+        is returned. If startLine is beyond the end of the file, lines
+        is empty and totalLines tells you how long the file is.
         """
     )
     public CodeSnippetResponse readCode(

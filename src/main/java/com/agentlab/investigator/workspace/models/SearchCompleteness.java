@@ -8,6 +8,6 @@ public enum SearchCompleteness {
     // 有文件被跳过或读取失败
     PARTIAL,
 
-    // 文件数量达到上限，扫描提前结束
+    // 目录下文件太多，没有读完内容。看 directories 里的路径再搜
     TRUNCATED
 }

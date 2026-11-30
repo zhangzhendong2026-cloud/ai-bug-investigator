@@ -29,7 +29,7 @@ agent:
     root-path: ${WORKSPACE_ROOT_PATH}
     read-only: true
 
-    # 单次列出文件的最大条数
+    # 一次搜索最多直接读内容的文件数。超过后改为返回子目录，不读那些子目录里的内容
     max-files: 200
 
     # 单个文件最多返回的命中行数，防止一个文件刷满整页
