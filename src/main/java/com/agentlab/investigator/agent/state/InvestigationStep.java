@@ -1,6 +1,6 @@
 package com.agentlab.investigator.agent.state;
 
-import com.agentlab.investigator.agent.enums.StepStatus;
+import com.agentlab.investigator.agent.enums.StepStatusEnum;
 
 public class InvestigationStep {
 
@@ -8,14 +8,14 @@ public class InvestigationStep {
 
     private final String description;
 
-    private StepStatus status;
+    private StepStatusEnum status;
 
     private String result;
 
     public InvestigationStep(String stepId, String description) {
         this.stepId = stepId;
         this.description = description;
-        this.status = StepStatus.PENDING;
+        this.status = StepStatusEnum.PENDING;
     }
 
     public String getStepId() {
@@ -26,7 +26,7 @@ public class InvestigationStep {
         return description;
     }
 
-    public StepStatus getStatus() {
+    public StepStatusEnum getStatus() {
         return status;
     }
 
@@ -35,16 +35,16 @@ public class InvestigationStep {
     }
 
     public void markRunning() {
-        this.status = StepStatus.RUNNING;
+        this.status = StepStatusEnum.RUNNING;
     }
 
     public void markCompleted(String result) {
-        this.status = StepStatus.COMPLETED;
+        this.status = StepStatusEnum.COMPLETED;
         this.result = result;
     }
 
     public void markFailed(String result) {
-        this.status = StepStatus.FAILED;
+        this.status = StepStatusEnum.FAILED;
         this.result = result;
     }
 }

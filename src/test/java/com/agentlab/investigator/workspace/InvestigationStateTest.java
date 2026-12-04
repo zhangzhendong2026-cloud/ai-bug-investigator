@@ -2,7 +2,7 @@ package com.agentlab.investigator.workspace;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.agentlab.investigator.agent.enums.InvestigationStatus;
+import com.agentlab.investigator.agent.enums.InvestigationStatusEnum;
 import com.agentlab.investigator.agent.state.InvestigationState;
 import org.junit.jupiter.api.Test;
 
@@ -13,19 +13,19 @@ class InvestigationStateTest {
         InvestigationState state =
                 new InvestigationState("test-001", "支付接口超时");
 
-        assertEquals(InvestigationStatus.CREATED, state.getStatus());
+        assertEquals(InvestigationStatusEnum.CREATED, state.getStatus());
 
         state.startPlanning();
-        assertEquals(InvestigationStatus.PLANNING, state.getStatus());
+        assertEquals(InvestigationStatusEnum.PLANNING, state.getStatus());
 
         state.startInvestigation();
-        assertEquals(InvestigationStatus.INVESTIGATING, state.getStatus());
+        assertEquals(InvestigationStatusEnum.INVESTIGATING, state.getStatus());
 
         state.startVerification();
-        assertEquals(InvestigationStatus.VERIFYING, state.getStatus());
+        assertEquals(InvestigationStatusEnum.VERIFYING, state.getStatus());
 
         state.complete();
-        assertEquals(InvestigationStatus.COMPLETED, state.getStatus());
+        assertEquals(InvestigationStatusEnum.COMPLETED, state.getStatus());
     }
 
     @Test

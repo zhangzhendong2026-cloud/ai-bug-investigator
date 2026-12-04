@@ -1,6 +1,6 @@
 package com.agentlab.investigator.agent.enums;
 
-public enum InvestigationStatus {
+public enum InvestigationStatusEnum {
 
     CREATED,
     PLANNING,

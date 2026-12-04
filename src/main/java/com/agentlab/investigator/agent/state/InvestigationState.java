@@ -1,6 +1,6 @@
 package com.agentlab.investigator.agent.state;
 
-import com.agentlab.investigator.agent.enums.InvestigationStatus;
+import com.agentlab.investigator.agent.enums.InvestigationStatusEnum;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -13,7 +13,7 @@ public class InvestigationState {
     private final String investigationId;
     private final String userQuestion;
 
-    private InvestigationStatus status;
+    private InvestigationStatusEnum status;
 
     private final Instant createdAt;
     private Instant updatedAt;
@@ -28,7 +28,7 @@ public class InvestigationState {
         this.investigationId = Objects.requireNonNull(investigationId);
         this.userQuestion = Objects.requireNonNull(userQuestion);
 
-        this.status = InvestigationStatus.CREATED;
+        this.status = InvestigationStatusEnum.CREATED;
         this.createdAt = Instant.now();
         this.updatedAt = this.createdAt;
     }
@@ -36,44 +36,44 @@ public class InvestigationState {
     // ---------- 状态迁移 ----------
 
     public void startPlanning() {
-        transitionTo(InvestigationStatus.PLANNING);
+        transitionTo(InvestigationStatusEnum.PLANNING);
     }
 
     public void startInvestigation() {
-        transitionTo(InvestigationStatus.INVESTIGATING);
+        transitionTo(InvestigationStatusEnum.INVESTIGATING);
     }
 
     public void startVerification() {
-        transitionTo(InvestigationStatus.VERIFYING);
+        transitionTo(InvestigationStatusEnum.VERIFYING);
     }
 
     public void complete() {
-        transitionTo(InvestigationStatus.COMPLETED);
+        transitionTo(InvestigationStatusEnum.COMPLETED);
     }
 
     public void markIncomplete() {
-        transitionTo(InvestigationStatus.INCOMPLETE);
+        transitionTo(InvestigationStatusEnum.INCOMPLETE);
     }
 
     public void markFailed() {
-        transitionTo(InvestigationStatus.FAILED);
+        transitionTo(InvestigationStatusEnum.FAILED);
     }
 
-    private void transitionTo(InvestigationStatus target) {
+    private void transitionTo(InvestigationStatusEnum target) {
         boolean allowed = switch (status) {
-            case CREATED -> target == InvestigationStatus.PLANNING
-                    || target == InvestigationStatus.FAILED;
+            case CREATED -> target == InvestigationStatusEnum.PLANNING
+                    || target == InvestigationStatusEnum.FAILED;
 
-            case PLANNING -> target == InvestigationStatus.INVESTIGATING
-                    || target == InvestigationStatus.FAILED;
+            case PLANNING -> target == InvestigationStatusEnum.INVESTIGATING
+                    || target == InvestigationStatusEnum.FAILED;
 
-            case INVESTIGATING -> target == InvestigationStatus.VERIFYING
-                    || target == InvestigationStatus.INCOMPLETE
-                    || target == InvestigationStatus.FAILED;
+            case INVESTIGATING -> target == InvestigationStatusEnum.VERIFYING
+                    || target == InvestigationStatusEnum.INCOMPLETE
+                    || target == InvestigationStatusEnum.FAILED;
 
-            case VERIFYING -> target == InvestigationStatus.COMPLETED
-                    || target == InvestigationStatus.INCOMPLETE
-                    || target == InvestigationStatus.FAILED;
+            case VERIFYING -> target == InvestigationStatusEnum.COMPLETED
+                    || target == InvestigationStatusEnum.INCOMPLETE
+                    || target == InvestigationStatusEnum.FAILED;
 
             case COMPLETED, INCOMPLETE, FAILED -> false;
         };
@@ -131,7 +131,7 @@ public class InvestigationState {
         return userQuestion;
     }
 
-    public InvestigationStatus getStatus() {
+    public InvestigationStatusEnum getStatus() {
         return status;
     }
 

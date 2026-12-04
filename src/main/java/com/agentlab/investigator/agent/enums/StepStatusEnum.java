@@ -1,6 +1,6 @@
 package com.agentlab.investigator.agent.enums;
 
-public enum StepStatus {
+public enum StepStatusEnum {
 
     PENDING,
     RUNNING,

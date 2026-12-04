@@ -1,6 +1,6 @@
 package com.agentlab.investigator.agent.context;
 
-import com.agentlab.investigator.agent.enums.StepStatus;
+import com.agentlab.investigator.agent.enums.StepStatusEnum;
 import com.agentlab.investigator.agent.state.InvestigationState;
 import org.springframework.stereotype.Component;
 import com.agentlab.investigator.agent.state.InvestigationStep;
@@ -14,13 +14,13 @@ public class InvestigationContextAssembler {
 
         List<String> completed = state.getSteps()
                 .stream()
-                .filter(s -> s.getStatus() == StepStatus.COMPLETED)
+                .filter(s -> s.getStatus() == StepStatusEnum.COMPLETED)
                 .map(InvestigationStep::getDescription)
                 .toList();
 
         List<String> pending = state.getSteps()
                 .stream()
-                .filter(s -> s.getStatus() == StepStatus.PENDING)
+                .filter(s -> s.getStatus() == StepStatusEnum.PENDING)
                 .map(InvestigationStep::getDescription)
                 .toList();
 
