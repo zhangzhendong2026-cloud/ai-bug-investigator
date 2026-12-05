@@ -1,11 +1,13 @@
 package com.agentlab.investigator.agent.state;
 
 import com.agentlab.investigator.agent.enums.InvestigationStatusEnum;
+import com.agentlab.investigator.agent.hypothesis.Hypothesis;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 
 public class InvestigationState {
@@ -20,7 +22,7 @@ public class InvestigationState {
 
     private final List<InvestigationStep> steps = new ArrayList<>();
     private final List<String> evidenceIds = new ArrayList<>();
-    private final List<String> hypotheses = new ArrayList<>();
+    private final List<Hypothesis> hypotheses = new ArrayList<Hypothesis>();
 
     private int toolCallCount;
 
@@ -104,19 +106,27 @@ public class InvestigationState {
     // ---------- 证据和假设 ----------
 
     public void addEvidenceId(String evidenceId) {
-        if (evidenceId != null && !evidenceId.isBlank()) {
+        if (evidenceId != null && !evidenceId.isBlank()
+                && !evidenceIds.contains(evidenceId)) {
             evidenceIds.add(evidenceId);
             touch();
         }
     }
 
-    public void addHypothesis(String hypothesis) {
-        if (hypothesis != null && !hypothesis.isBlank()) {
-            hypotheses.add(hypothesis);
-            touch();
-        }
+    public void addHypothesis(Hypothesis hypothesis) {
+        Objects.requireNonNull(hypothesis);
+        hypotheses.add(hypothesis);
+        touch();
     }
 
+    public Optional<Hypothesis> findHypothesis(String hypothesisId) {
+        return hypotheses.stream()
+                .filter(h -> h.getHypothesisId().equals(hypothesisId))
+                .findFirst();
+    }
+    public List<Hypothesis> getHypotheses() {
+        return List.copyOf(hypotheses);
+    }
     private void touch() {
         this.updatedAt = Instant.now();
     }
@@ -151,9 +161,6 @@ public class InvestigationState {
         return List.copyOf(evidenceIds);
     }
 
-    public List<String> getHypotheses() {
-        return List.copyOf(hypotheses);
-    }
 
     public int getToolCallCount() {
         return toolCallCount;
