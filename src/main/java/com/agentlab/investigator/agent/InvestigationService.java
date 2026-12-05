@@ -91,12 +91,16 @@ public class InvestigationService {
         return chatClient.prompt()
                 .system(SYSTEM_PROMPT)
                 .user("""
-                        User question:
-                        %s
+                        Use the following investigation context
+                        to decide the next investigation action.
 
-                        Current investigation context:
+                        Do not assume that hypotheses are facts.
+                        Distinguish evidence from assumptions.
+                        Preserve evidence references in your analysis.
+
+                        Investigation context:
                         %s
-                        """.formatted(question, contextJson))
+                        """.formatted(contextJson))
                 .tools(searchCodeTool)
                 .call()
                 .content();
